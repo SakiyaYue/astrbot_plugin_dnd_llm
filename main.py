@@ -23,6 +23,20 @@ def _format_roll(expression: str, result: DiceResult) -> str:
     return f"{expression}: {terms} = {result.result}"
 
 
+def _roll_text(expression: str, example: str) -> str:
+    """Roll a dice expression and return a formatted result or an error message."""
+    try:
+        result = dice_tool(dice_parse(expression))
+    except ValidationError as e:
+        message = "; ".join(
+            err["msg"].removeprefix("Value error, ") for err in e.errors()
+        )
+        return f"投掷失败: {message}，示例: {example}"
+    except ValueError as e:
+        return f"投掷失败: {e}，示例: {example}"
+    return _format_roll(expression, result)
+
+
 @register("DND_LLM", "SakiyaYue", "一个简单的 Hello World 插件", "0.1.0")
 class MyPlugin(Star):
     def __init__(self, context: Context):
@@ -45,18 +59,20 @@ class MyPlugin(Star):
     @filter.command("roll")
     async def roll(self, event: AstrMessageEvent, dice: str):
         """Roll dice and reply with the calculation expression."""
-        try:
-            result = dice_tool(dice_parse(dice))
-        except ValidationError as e:
-            message = "; ".join(
-                err["msg"].removeprefix("Value error, ") for err in e.errors()
-            )
-            yield event.plain_result(f"投掷失败: {message}，示例: /roll 2d6+3")
-            return
-        except ValueError as e:
-            yield event.plain_result(f"投掷失败: {e}，示例: /roll 2d6+3")
-            return
-        yield event.plain_result(_format_roll(dice, result))
+        yield event.plain_result(_roll_text(dice, "/roll 2d6+3"))
+
+    # Let the conversation agent decide when to roll dice on its own.
+    @filter.llm_tool(name="roll_dice")
+    async def roll_dice(self, event: AstrMessageEvent, dice: str) -> str:
+        """Roll Dungeons & Dragons dice and return the rolls and total.
+
+        Call this when the user asks to roll dice, or needs an ability check, skill
+        check, saving throw, attack roll, or damage roll resolved.
+
+        Args:
+            dice(string): Dice expression such as 2d6+3, 1d20, or 4d6kh3; format is "<count>d<sides>[kh|kl<keep_count>][+/-<modifier>]"
+        """
+        return _roll_text(dice, "2d6+3")
 
     async def terminate(self):
         """Optional async plugin teardown method, called when the plugin is unloaded or disabled."""
