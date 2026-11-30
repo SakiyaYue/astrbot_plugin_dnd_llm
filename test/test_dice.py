@@ -5,8 +5,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from astrbot_plugin_dnd_llm.engine.dice import dice_parse, dice_roll, dice_tool
-from astrbot_plugin_dnd_llm.model.model_dice import DiceInput
+from astrbot_plugin_dnd_llm.engine.dice import (
+    dice_parse,
+    dice_roll,
+    dice_tool,
+    format_roll,
+    roll_text,
+)
+from astrbot_plugin_dnd_llm.model.model_dice import DiceInput, DiceResult
 
 # ---------- dice_roll ----------
 
@@ -147,3 +153,51 @@ def test_dice_tool_keep_low(monkeypatch):
 def test_dice_tool_rejects_invalid():
     with pytest.raises(ValueError):
         dice_tool(_data(sides=5))
+
+
+# ---------- format_roll ----------
+
+
+def test_format_roll_plain():
+    result = DiceResult(rolls=[3, 5], kept=[3, 5], modifier=0, result=8)
+    assert format_roll("2d6", result) == "2d6: 3 + 5 = 8"
+
+
+def test_format_roll_positive_modifier():
+    result = DiceResult(rolls=[4], kept=[4], modifier=3, result=7)
+    assert format_roll("1d6+3", result) == "1d6+3: 4 + 3 = 7"
+
+
+def test_format_roll_negative_modifier():
+    result = DiceResult(rolls=[10], kept=[10], modifier=-2, result=8)
+    assert format_roll("1d20-2", result) == "1d20-2: 10 - 2 = 8"
+
+
+def test_format_roll_kept_subset():
+    result = DiceResult(rolls=[2, 6, 4], kept=[6, 4], modifier=0, result=10)
+    assert format_roll("3d6kh2", result) == "3d6kh2: [2, 6, 4] → 6 + 4 = 10"
+
+
+# ---------- roll_text ----------
+
+
+def test_roll_text_plain(monkeypatch):
+    monkeypatch.setattr(
+        "astrbot_plugin_dnd_llm.engine.dice.dice_roll", lambda count, sides: [3, 5]
+    )
+    assert roll_text("2d6+3", "/dnd roll 2d6+3") == "2d6+3: 3 + 5 + 3 = 11"
+
+
+def test_roll_text_keep_high(monkeypatch):
+    monkeypatch.setattr(
+        "astrbot_plugin_dnd_llm.engine.dice.dice_roll", lambda count, sides: [2, 6, 4]
+    )
+    assert roll_text("3d6kh2", "x") == "3d6kh2: [2, 6, 4] → 6 + 4 = 10"
+
+
+def test_roll_text_invalid_sides():
+    assert roll_text("1d7", "x") == "投掷失败: 不支持的骰子面数，示例: x"
+
+
+def test_roll_text_invalid_expression():
+    assert roll_text("abc", "x") == "投掷失败: 无效的骰子表达式: abc，示例: x"

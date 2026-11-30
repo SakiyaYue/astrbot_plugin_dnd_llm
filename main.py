@@ -4,47 +4,17 @@ from astrbot.api.star import Context, Star, register
 from astrbot.api.util import SessionController, session_waiter
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.astr_agent_context import AstrAgentContext
-from pydantic import Field, ValidationError
+from pydantic import Field
 from pydantic.dataclasses import dataclass
 
-from .engine.dice import dice_parse, dice_tool
-from .model.model_dice import DiceResult
+from .core.orchestrator import parse_input
+from .engine.dice import roll_text
 
 # Seconds the DND session stays alive without new input.
 DND_SESSION_TIMEOUT = 300
 
 DND_RULE_PROMPT = "你是龙与地下城游戏中的规则引擎"
 DND_NARRATOR_PROMPT = "你是龙与地下城游戏的主持人。"
-
-
-def _format_roll(expression: str, result: DiceResult) -> str:
-    """Format a roll result as a readable calculation expression."""
-    if result.kept != result.rolls:
-        rolls = ", ".join(str(r) for r in result.rolls)
-        terms = f"[{rolls}] → " + " + ".join(str(r) for r in result.kept)
-    else:
-        terms = " + ".join(str(r) for r in result.kept)
-
-    if result.modifier > 0:
-        terms += f" + {result.modifier}"
-    elif result.modifier < 0:
-        terms += f" - {-result.modifier}"
-
-    return f"{expression}: {terms} = {result.result}"
-
-
-def _roll_text(expression: str, example: str) -> str:
-    """Roll a dice expression and return a formatted result or an error message."""
-    try:
-        result = dice_tool(dice_parse(expression))
-    except ValidationError as e:
-        message = "; ".join(
-            err["msg"].removeprefix("Value error, ") for err in e.errors()
-        )
-        return f"投掷失败: {message}，示例: {example}"
-    except ValueError as e:
-        return f"投掷失败: {e}，示例: {example}"
-    return _format_roll(expression, result)
 
 
 @dataclass
@@ -69,10 +39,10 @@ class RollTool(FunctionTool[AstrAgentContext]):
     )
 
     async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> str:
-        return _roll_text(kwargs["dice"], "2d6+3")
+        return roll_text(kwargs["dice"], "2d6+3")
 
 
-@register("DND_LLM", "SakiyaYue", "一个简单的 Hello World 插件", "0.1.0")
+@register("DND_LLM", "SakiyaYue", "一个简单的龙与地下城游戏插件", "0.1.0")
 class MyPlugin(Star):
     def __init__(self, context: Context):
         super().__init__(context)
@@ -97,27 +67,26 @@ class MyPlugin(Star):
             controller: SessionController, event: AstrMessageEvent
         ):
             """Handle one player input in the DND game loop."""
-            text = event.message_str.strip()
-            command_text = " ".join(text.split()).removeprefix("/")
+            parsed = parse_input(event.message_str)
 
-            if command_text == "dnd quit":
+            if parsed.kind == "quit":
                 await event.send(event.plain_result("DND 会话已结束。"))
                 controller.stop()
                 return
 
-            if command_text == "dnd roll" or command_text.startswith("dnd roll "):
-                expression = command_text[len("dnd roll") :].strip()
-                if expression:
-                    reply = _roll_text(expression, "/dnd roll 2d6+3")
+            if parsed.kind == "roll":
+                if parsed.value:
+                    reply = roll_text(parsed.value, "/dnd roll 2d6+3")
                 else:
                     reply = "用法: /dnd roll 2d6+3"
                 await event.send(event.plain_result(reply))
                 controller.keep(timeout=DND_SESSION_TIMEOUT, reset_timeout=True)
                 return
 
-            if not text:
+            if parsed.kind == "empty":
                 return
 
+            text = parsed.value
             prov_id = await self.context.get_current_chat_provider_id(
                 event.unified_msg_origin
             )

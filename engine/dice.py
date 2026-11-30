@@ -2,6 +2,8 @@ import random
 import re
 from typing import Literal, cast
 
+from pydantic import ValidationError
+
 from ..model.model_dice import DiceInput, DiceResult
 
 DICE_PATTERN = re.compile(
@@ -56,3 +58,33 @@ def dice_tool(data: DiceInput | dict) -> DiceResult:
         modifier=payload.modifier,
         result=sum(kept) + payload.modifier,
     )
+
+
+def format_roll(expression: str, result: DiceResult) -> str:
+    """Format a roll result as a readable calculation expression."""
+    if result.kept != result.rolls:
+        rolls = ", ".join(str(r) for r in result.rolls)
+        terms = f"[{rolls}] → " + " + ".join(str(r) for r in result.kept)
+    else:
+        terms = " + ".join(str(r) for r in result.kept)
+
+    if result.modifier > 0:
+        terms += f" + {result.modifier}"
+    elif result.modifier < 0:
+        terms += f" - {-result.modifier}"
+
+    return f"{expression}: {terms} = {result.result}"
+
+
+def roll_text(expression: str, example: str) -> str:
+    """Roll a dice expression and return a formatted result or an error message."""
+    try:
+        result = dice_tool(dice_parse(expression))
+    except ValidationError as e:
+        message = "; ".join(
+            err["msg"].removeprefix("Value error, ") for err in e.errors()
+        )
+        return f"投掷失败: {message}，示例: {example}"
+    except ValueError as e:
+        return f"投掷失败: {e}，示例: {example}"
+    return format_roll(expression, result)
