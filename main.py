@@ -1,29 +1,48 @@
-from astrbot.api import logger
+from astrbot.api import FunctionTool, ToolSet
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
-from pydantic import ValidationError
+from astrbot.api.util import SessionController, session_waiter
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.astr_agent_context import AstrAgentContext
+from pydantic import Field
+from pydantic.dataclasses import dataclass
 
-from .engine.dice import dice_parse, dice_tool
-from .model.model_dice import DiceResult
+from .core.orchestrator import parse_input
+from .engine.dice import roll_text
 
+# Seconds the DND session stays alive without new input.
+DND_SESSION_TIMEOUT = 300
 
-def _format_roll(expression: str, result: DiceResult) -> str:
-    """Format a roll result as a readable calculation expression."""
-    if result.kept != result.rolls:
-        rolls = ", ".join(str(r) for r in result.rolls)
-        terms = f"[{rolls}] → " + " + ".join(str(r) for r in result.kept)
-    else:
-        terms = " + ".join(str(r) for r in result.kept)
-
-    if result.modifier > 0:
-        terms += f" + {result.modifier}"
-    elif result.modifier < 0:
-        terms += f" - {-result.modifier}"
-
-    return f"{expression}: {terms} = {result.result}"
+DND_RULE_PROMPT = "你是龙与地下城游戏中的规则引擎"
+DND_NARRATOR_PROMPT = "你是龙与地下城游戏的主持人。"
 
 
-@register("DND_LLM", "SakiyaYue", "一个简单的 Hello World 插件", "0.1.0")
+@dataclass
+class RollTool(FunctionTool[AstrAgentContext]):
+    """Tool that rolls DND dice for the rule engine agent."""
+
+    name: str = "roll"
+    description: str = (
+        "Roll Dungeons & Dragons dice and return the individual rolls and total."
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "dice": {
+                    "type": "string",
+                    "description": "Dice expression such as 2d6+3, 1d20, or 4d6kh3.",
+                },
+            },
+            "required": ["dice"],
+        }
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> str:
+        return roll_text(kwargs["dice"], "2d6+3")
+
+
+@register("DND_LLM", "SakiyaYue", "一个简单的龙与地下城游戏插件", "0.1.0")
 class MyPlugin(Star):
     def __init__(self, context: Context):
         super().__init__(context)
@@ -31,32 +50,80 @@ class MyPlugin(Star):
     async def initialize(self):
         """Optional async plugin initialization method, called automatically after the plugin class is instantiated."""
 
-    # Command registration decorator. The command name is helloworld. Once registered, sending `/helloworld` triggers this command and replies `Hello, {user_name}!`
-    @filter.command("helloworld")
-    async def helloworld(self, event: AstrMessageEvent):
-        """This is a hello world command""" # Description of this handler, parsed to help users understand the plugin. Recommended to fill in.
-        user_name = event.get_sender_name()
-        message_str = event.message_str # The plain-text message string sent by the user
-        message_chain = event.get_messages() # The message chain of the messages sent by the user # from astrbot.api.message_components import *
-        logger.info(message_chain)
-        yield event.plain_result(f"Hello, {user_name}, 你发了 {message_str}!") # Send a plain-text message
+    # DND command group: `/dnd start`, `/dnd roll`, and `/dnd quit`
+    @filter.command_group("dnd")
+    def dnd(self):
+        pass
 
-    # Roll dice with a DND-style expression, e.g. `/roll 2d6kh1+3`
-    @filter.command("roll")
-    async def roll(self, event: AstrMessageEvent, dice: str):
-        """Roll dice and reply with the calculation expression."""
-        try:
-            result = dice_tool(dice_parse(dice))
-        except ValidationError as e:
-            message = "; ".join(
-                err["msg"].removeprefix("Value error, ") for err in e.errors()
+    @dnd.command("start")
+    async def dnd_start(self, event: AstrMessageEvent):
+        """Start a DND session and run the game loop until `/dnd quit`."""
+        yield event.plain_result(
+            "DND 会话已开始。发送 /dnd roll 2d6+3 掷骰，发送 /dnd quit 退出。"
+        )
+
+        @session_waiter(timeout=DND_SESSION_TIMEOUT)
+        async def dnd_game_loop(
+            controller: SessionController, event: AstrMessageEvent
+        ):
+            """Handle one player input in the DND game loop."""
+            parsed = parse_input(event.message_str)
+
+            if parsed.kind == "quit":
+                await event.send(event.plain_result("DND 会话已结束。"))
+                controller.stop()
+                return
+
+            if parsed.kind == "roll":
+                if parsed.value:
+                    reply = roll_text(parsed.value, "/dnd roll 2d6+3")
+                else:
+                    reply = "用法: /dnd roll 2d6+3"
+                await event.send(event.plain_result(reply))
+                controller.keep(timeout=DND_SESSION_TIMEOUT, reset_timeout=True)
+                return
+
+            if parsed.kind == "empty":
+                return
+
+            text = parsed.value
+            prov_id = await self.context.get_current_chat_provider_id(
+                event.unified_msg_origin
             )
-            yield event.plain_result(f"投掷失败: {message}，示例: /roll 2d6+3")
-            return
-        except ValueError as e:
-            yield event.plain_result(f"投掷失败: {e}，示例: /roll 2d6+3")
-            return
-        yield event.plain_result(_format_roll(dice, result))
+            rule_response = await self.context.tool_loop_agent(
+                event=event,
+                chat_provider_id=prov_id,
+                prompt=text,
+                system_prompt=DND_RULE_PROMPT,
+                tools=ToolSet([RollTool()]),
+                max_steps=10,
+            )
+            narration = await self.context.llm_generate(
+                chat_provider_id=prov_id,
+                system_prompt=DND_NARRATOR_PROMPT,
+                prompt=(
+                    f"玩家行动：{text}\n"
+                    f"规则引擎结果：{rule_response.completion_text}\n"
+                    "请理解玩家的行动，并用第二人称中文简要叙述结果。"
+                ),
+            )
+            await event.send(event.plain_result(narration.completion_text))
+            controller.keep(timeout=DND_SESSION_TIMEOUT, reset_timeout=True)
+
+        try:
+            await dnd_game_loop(event)
+        except TimeoutError:
+            yield event.plain_result("DND 会话已超时，自动退出。")
+
+    @dnd.command("roll")
+    async def dnd_roll(self, event: AstrMessageEvent, dice: str = ""):
+        """Roll dice inside an active DND session."""
+        yield event.plain_result("请先发送 /dnd start 进入 DND 会话。")
+
+    @dnd.command("quit")
+    async def dnd_quit(self, event: AstrMessageEvent):
+        """Report that no DND session is active; `/dnd quit` ends an active one."""
+        yield event.plain_result("当前没有进行中的 DND 会话。")
 
     async def terminate(self):
         """Optional async plugin teardown method, called when the plugin is unloaded or disabled."""

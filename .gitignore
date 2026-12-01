@@ -1,6 +1,8 @@
 # Development files
 dev-plan/
 .vscode/
+.trae/
+.screenshots/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
