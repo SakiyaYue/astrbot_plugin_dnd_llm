@@ -5,8 +5,8 @@ from pydantic import BaseModel, field_validator, model_validator
 ALLOWED_SIDES = {4, 6, 8, 10, 12, 20, 100}
 
 
-class DiceInput(BaseModel):
-    """Structured parameters of a dice expression."""
+class DiceRequest(BaseModel):
+    """A validated dice request parsed from an expression."""
 
     count: int
     sides: int
@@ -31,7 +31,7 @@ class DiceInput(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def check_keep(self) -> "DiceInput":
+    def check_keep(self) -> "DiceRequest":
         if self.keep is None:
             return self
         if self.keep_count is None:
@@ -44,7 +44,7 @@ class DiceInput(BaseModel):
 
 
 class DiceResult(BaseModel):
-    """Roll result returned by dice_tool."""
+    """The outcome of rolling a DiceRequest."""
 
     rolls: list[int]
     kept: list[int]

@@ -64,8 +64,8 @@ pip install -r requirements.txt
 - 超时后自动退出，并提示“DND 会话已超时，自动退出。”
 - 会话内所有消息会先被会话控制接管，因此 `/dnd quit` 由游戏循环直接识别。
 - 非指令输入的处理流程：
-  1. `self.context.tool_loop_agent()` 以“你是龙与地下城游戏中的规则引擎”为系统提示，挂载 `roll` 工具，由 Agent 判断是否需要掷骰。
-  2. `self.context.llm_generate()` 以主持人人格结合玩家行动与规则结果，完成行动理解与叙事，并发送给玩家。
+  1. `agent_judge` 以“你是龙与地下城游戏中的规则引擎”为系统提示调用 `tool_loop_agent()`，挂载 `roll` 工具，由 Agent 判断是否需要掷骰。
+  2. `agent_narrate` 调用 `llm_generate()`，以主持人人格结合玩家行动与规则结果，完成行动理解与叙事，并发送给玩家。
 
 ## 骰子表达式
 
@@ -89,8 +89,11 @@ pip install -r requirements.txt
 
 | 路径 | 说明 |
 | --- | --- |
-| `main.py` | 插件入口、命令组、会话控制、自定义 Agent 与工具定义 |
-| `core/orchestrator.py` | DND 会话输入解析（quit / roll / action / empty） |
+| `main.py` | 插件入口、命令组与会话控制 |
+| `agents/agent_judge.py` | 规则引擎 Agent（`tool_loop_agent` + `roll` 工具） |
+| `agents/agent_narrate.py` | 叙事 Agent（`llm_generate`） |
+| `tools/tools_rule.py` | 规则引擎 Agent 使用的 `roll` 工具 |
+| `core/orchestrator.py` | DND 会话输入解析与单轮编排（quit / roll / action / empty） |
 | `engine/dice.py` | 骰子解析、投掷、结果格式化 |
 | `model/model_dice.py` | 骰子输入与结果的 Pydantic 模型 |
 | `test/` | 骰子、格式化与输入解析的单元测试 |

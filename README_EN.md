@@ -64,8 +64,8 @@ Sending `/dnd` alone makes AstrBot print the command-group tree.
 - On timeout the session ends automatically with "DND 会话已超时，自动退出。"
 - All messages inside a session are intercepted by session control, so `/dnd quit` is recognized directly by the game loop.
 - Non-command input is processed in two stages:
-  1. `self.context.tool_loop_agent()` runs with the system prompt "你是龙与地下城游戏中的规则引擎" and the `roll` tool, so the agent decides whether a roll is needed.
-  2. `self.context.llm_generate()` combines the player action and the rule result under a Dungeon Master persona to understand the action and generate the narration sent back to the player.
+  1. `agent_judge` calls `tool_loop_agent()` with the system prompt "你是龙与地下城游戏中的规则引擎" and the `roll` tool, so the agent decides whether a roll is needed.
+  2. `agent_narrate` calls `llm_generate()` under a Dungeon Master persona to understand the action and generate the narration sent back to the player.
 
 ## Dice expressions
 
@@ -89,8 +89,11 @@ Limits:
 
 | Path | Description |
 | --- | --- |
-| `main.py` | Plugin entry, command group, session control, custom agent, and tool definition |
-| `core/orchestrator.py` | DND session input parsing (quit / roll / action / empty) |
+| `main.py` | Plugin entry, command group, and session control |
+| `agents/agent_judge.py` | Rule-engine agent (`tool_loop_agent` with the `roll` tool) |
+| `agents/agent_narrate.py` | Narration agent (`llm_generate`) |
+| `tools/tools_rule.py` | The `roll` tool used by the rule-engine agent |
+| `core/orchestrator.py` | DND session input parsing and per-turn orchestration (quit / roll / action / empty) |
 | `engine/dice.py` | Dice parsing, rolling, and result formatting |
 | `model/model_dice.py` | Pydantic models for dice input and results |
 | `test/` | Unit tests for dice, formatting, and input parsing |
